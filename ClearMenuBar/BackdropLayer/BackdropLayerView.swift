@@ -247,42 +247,34 @@ public class BackdropLayerView: NSVisualEffectView {
         spaceChangeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification,
             object: nil,
-            queue: OperationQueue.main) { _ in
+            queue: .main) { [weak self] _ in
+                guard let self = self else { return }
 
+                // Serialize: if a previous space-change is still settling, don't
+                // queue another hide/show/order-front sequence on top of it.
+                guard !self.isSwitchingSpaces else { return }
                 self.isSwitchingSpaces = true
-                
+
+                // Single, guaranteed exit point for the flag, no matter which
+                // branch runs or whether the view goes away mid-flight.
+                defer { self.isSwitchingSpaces = false }
+
                 if self.staticWallpaperWorkaroundPath != nil {
-                    // Disabled Transparency mode: force the compositor to re-sort
-                    // window levels, otherwise the Dock's wallpaper window can sit
-                    // above our statusBar-level overlay after space transitions.
-                    DispatchQueue.main.async {
-                        CATransaction.begin()
-                        CATransaction.setDisableActions(true)
-                        self.layer?.isHidden = true
-                        CATransaction.commit()
-
-                        DispatchQueue.main.async {
-                            CATransaction.begin()
-                            CATransaction.setDisableActions(true)
-                            self.layer?.isHidden = false
-                            CATransaction.commit()
-
-                            self.window?.level = NSWindow.Level.statusBar
-                            self.window?.orderFrontRegardless()
-                            self.isSwitchingSpaces = false
-                        }
+                    // Disabled Transparency mode: the Dock's wallpaper window can
+                    // end up above our statusBar-level overlay after a space
+                    // transition. Window server will re-evaluate
+                    // our window's stacking, so re-assert level + order front?
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, let window = self.window else { return }
+                        window.level = .statusBar
+                        window.orderFrontRegardless()
                     }
                 } else if let windowID = self.getCurrentWallpaperWindowID() {
                     // Normal mode: refresh the wallpaper snapshot from the Dock.
                     CATransaction.begin()
-                    CATransaction.setAnimationDuration(0.0)
+                    CATransaction.setDisableActions(true)
                     self.wallpaper?.contents = self.getWallpaperScreenshot(cgWindowID: windowID)
                     CATransaction.commit()
-                    
-                    self.isSwitchingSpaces = false
-                } else {
-                    // Neither branch ran — reset the flag so polling isn't stuck.
-                    self.isSwitchingSpaces = false
                 }
             }
         
